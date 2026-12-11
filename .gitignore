@@ -1,1 +1,5 @@
 .env
+/uploads/music/*
+!/uploads/music/.htaccess
+/uploads/tracks/*
+!/uploads/tracks/.htaccess

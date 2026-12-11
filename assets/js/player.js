@@ -22,6 +22,12 @@
     let expectedTime = 0;
     let lastMediaTime = 0;
 
+    const hasPlaybackAccess = () => Boolean(window.ECHO_GATE && window.ECHO_GATE.deviceReady && window.ECHO_GATE.routeReady);
+    const gateStatus = () => {
+        if (!window.ECHO_GATE || !window.ECHO_GATE.deviceReady) return 'SET UP YOUR SPEAKER';
+        if (!window.ECHO_GATE.routeReady) return 'CHECK YOUR LOCATION';
+        return 'READY';
+    };
     const formatTime = (seconds) => {
         const whole = Math.max(0, Math.floor(seconds || 0));
         return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
@@ -32,7 +38,7 @@
             row.classList.toggle('is-playing', active && !isAd && !audio.paused);
             const control = row.querySelector('[data-play-track]');
             if (control) {
-                control.disabled = isAd || busy || (activeIndex >= 0 && !active);
+                control.disabled = isAd || busy || !hasPlaybackAccess() || (activeIndex >= 0 && !active);
                 control.textContent = active && !audio.paused && !isAd ? 'Ⅱ' : '▶';
                 control.setAttribute('aria-label', active && !audio.paused ? 'Pause current track' : `Play ${tracks[index].title}`);
             }
@@ -41,7 +47,7 @@
     };
     const setState = (label) => {
         state.textContent = label;
-        button.disabled = isAd || busy || activeIndex < 0;
+        button.disabled = isAd || busy || !hasPlaybackAccess() || activeIndex < 0;
         button.textContent = audio.paused ? '▶' : 'Ⅱ';
         button.setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
     };
@@ -63,6 +69,11 @@
         markPlaying();
     };
     const playCurrent = async () => {
+        if (!hasPlaybackAccess()) {
+            state.textContent = gateStatus();
+            button.disabled = true;
+            return;
+        }
         if (activeIndex < 0 && tracks.length) setTrack(0);
         if (activeIndex < 0 || isAd || busy) return;
         try {
@@ -116,21 +127,50 @@
     };
     const requestAd = async () => {
         if (busy || activeIndex < 0) return;
+        if (!hasPlaybackAccess()) {
+            audio.pause();
+            state.textContent = gateStatus();
+            return;
+        }
+        if (typeof window.echoCheckRouteLocation !== 'function') {
+            audio.pause();
+            state.textContent = 'CHECK YOUR LOCATION';
+            button.disabled = true;
+            console.error('The route location checker is unavailable.');
+            return;
+        }
         busy = true;
-        isAd = true;
-        audio.pause();
-        audio.removeAttribute('src');
-        audio.load();
-        expectedTime = 0;
-        lastMediaTime = 0;
-        state.textContent = 'LOADING AD';
+        state.textContent = 'CHECKING LOCATION';
         button.disabled = true;
         markPlaying();
         try {
+            const routeReady = await window.echoCheckRouteLocation();
+            const gps = window.ECHO_LAST_GPS;
+            if (!routeReady || !gps || !hasPlaybackAccess()) {
+                busy = false;
+                state.textContent = gateStatus();
+                setState(state.textContent);
+                markPlaying();
+                return;
+            }
+            isAd = true;
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+            expectedTime = 0;
+            lastMediaTime = 0;
+            state.textContent = 'LOADING AD';
             const response = await fetch(`${window.ECHO_BASE || ''}/api/ad_engine.php`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': window.ECHO_CSRF || '' },
-                body: new URLSearchParams({ track_id: String(tracks[activeIndex].id) }),
+                body: new URLSearchParams({
+                    track_id: String(tracks[activeIndex].id),
+                    route_id: String(gps.route_id),
+                    latitude: String(gps.latitude),
+                    longitude: String(gps.longitude),
+                    accuracy: String(gps.accuracy),
+                    timestamp: String(gps.timestamp)
+                }),
                 credentials: 'same-origin'
             });
             const ad = await response.json();
@@ -148,7 +188,17 @@
             setState(state.textContent);
             markPlaying();
         } catch (error) {
-            await recoverAd();
+            if (isAd) {
+                await recoverAd();
+            } else {
+                busy = false;
+                audio.pause();
+                if (window.ECHO_GATE) window.ECHO_GATE.routeReady = false;
+                window.ECHO_LAST_GPS = null;
+                state.textContent = 'CHECK YOUR LOCATION';
+                button.disabled = true;
+                document.dispatchEvent(new Event('echo:gate-update'));
+            }
             console.error('Ad break failed:', error);
         }
     };
@@ -189,17 +239,34 @@
     audio.addEventListener('ended', async () => {
         if (isAd) {
             const token = audio.dataset.completionToken;
+            busy = true;
             try {
+                const routeReady = typeof window.echoCheckRouteLocation === 'function'
+                    && await window.echoCheckRouteLocation();
+                const gps = window.ECHO_LAST_GPS;
+                if (!routeReady || !gps || !hasPlaybackAccess()) {
+                    await recoverAd();
+                    state.textContent = gateStatus();
+                    button.disabled = !hasPlaybackAccess() || tracks.length === 0;
+                    return;
+                }
                 const response = await fetch(`${window.ECHO_BASE || ''}/api/log_ad_completion.php`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': window.ECHO_CSRF || '' },
-                    body: new URLSearchParams({ token: token || '' }),
+                    body: new URLSearchParams({
+                        token: token || '',
+                        latitude: String(gps.latitude),
+                        longitude: String(gps.longitude),
+                        accuracy: String(gps.accuracy),
+                        timestamp: String(gps.timestamp)
+                    }),
                     credentials: 'same-origin'
                 });
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || 'Could not record ad completion.');
                 audio.dataset.completionToken = '';
                 isAd = false;
+                busy = false;
                 await advanceAfterAd();
             } catch (error) {
                 busy = false;
@@ -222,6 +289,11 @@
     });
     audio.addEventListener('pause', () => {
         if (isAd && !busy && !audio.ended) {
+            if (!hasPlaybackAccess()) {
+                state.textContent = gateStatus();
+                markPlaying();
+                return;
+            }
             audio.play().catch((error) => console.error('Ad playback could not resume:', error));
             return;
         }
@@ -241,7 +313,7 @@
         console.error('The selected track audio could not be loaded.');
     });
     button.addEventListener('click', () => {
-        if (isAd || busy) return;
+        if (isAd || busy || !hasPlaybackAccess()) return;
         if (audio.paused) playCurrent();
         else audio.pause();
     });
@@ -249,6 +321,10 @@
         const control = row.querySelector('[data-play-track]');
         if (!control) return;
         control.addEventListener('click', () => {
+            if (!hasPlaybackAccess() || isAd || busy) {
+                state.textContent = gateStatus();
+                return;
+            }
             const index = Number(control.dataset.playTrack);
             if (index === activeIndex && !audio.paused && !isAd) {
                 audio.pause();
@@ -257,6 +333,31 @@
             if (index !== activeIndex) setTrack(index);
             playCurrent();
         });
+    });
+    document.addEventListener('echo:gate-update', () => {
+        if (!hasPlaybackAccess() && !audio.paused) audio.pause();
+        if (hasPlaybackAccess() && isAd && audio.paused && !busy) {
+            audio.play().catch((error) => console.error('Ad playback could not resume:', error));
+        }
+        if (!hasPlaybackAccess() && audio.paused) state.textContent = gateStatus();
+        button.disabled = isAd || busy || !hasPlaybackAccess() || activeIndex < 0;
+        markPlaying();
+    });
+    window.addEventListener('echo:route-changed', async () => {
+        if (isAd) {
+            await recoverAd();
+        } else {
+            audio.pause();
+            activeIndex = -1;
+            activeTrackSeconds = 0;
+            title.textContent = 'Choose a station';
+            artist.textContent = 'Your music starts here';
+            state.textContent = 'CHECK YOUR LOCATION';
+            elapsedLabel.textContent = '0:00';
+            progress.style.width = '0%';
+            button.disabled = true;
+            markPlaying();
+        }
     });
     if (volume) volume.addEventListener('input', () => { audio.volume = Number(volume.value); });
     audio.volume = volume ? Number(volume.value) : 0.8;
@@ -275,5 +376,6 @@
         navigator.mediaSession.setActionHandler('previoustrack', () => {});
         navigator.mediaSession.setActionHandler('seekto', () => {});
     }
-    button.disabled = tracks.length === 0;
+    button.disabled = tracks.length === 0 || !hasPlaybackAccess();
+    markPlaying();
 })();

@@ -39,5 +39,11 @@ function require_role(string ...$roles): array
 
 function dashboard_for_role(string $role): string
 {
-    return $role === 'audio_partner' ? '/partner/dashboard.php' : '/role-unavailable.php';
+    return match ($role) {
+        'audio_partner' => '/partner/dashboard.php',
+        'admin' => '/staff/routes.php',
+        'audio_partner_sales' => '/staff/partners.php',
+        'advertiser' => '/advertiser/campaigns.php',
+        default => '/role-unavailable.php',
+    };
 }

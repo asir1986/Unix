@@ -25,7 +25,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 ?>
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in · EchoLoop</title><link rel="stylesheet" href="<?= e(app_url('assets/css/app.css')) ?>"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in · EchoLoop</title><link rel="stylesheet" href="<?= e(asset_url('assets/css/app.css')) ?>"></head>
 <body class="auth-page">
 <div class="auth-brand"><a class="brand" href="<?= e(app_url('')) ?>"><span class="brand-mark">e</span><span>Echo<span class="brand-light">Loop</span><small>PARTNER PORTAL</small></span></a></div>
 <main class="auth-wrap">
@@ -38,9 +38,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
             <button class="button button-primary full-button" type="submit">Sign in <span>→</span></button>
         </form>
-        <p class="auth-switch">New to EchoLoop? <a href="<?= e(app_url('register.php')) ?>">Create an audio partner account</a></p>
+        <p class="auth-switch">Audio partner accounts are created by the Uniks sales team. Contact your representative if you need access.</p>
     </section>
     <div class="auth-foot">© <?= date('Y') ?> EchoLoop · Built for independent audio partners</div>
 </main>
-<script src="<?= e(app_url('assets/js/app.js')) ?>" defer></script>
+<script src="<?= e(asset_url('assets/js/app.js')) ?>" defer></script>
 </body></html>

@@ -16,6 +16,12 @@ if (file_exists($envFile)) {
 
         $key = trim($key);
         $value = trim($value);
+        if (strlen($value) >= 2 && (
+            ($value[0] === '"' && substr($value, -1) === '"') ||
+            ($value[0] === "'" && substr($value, -1) === "'")
+        )) {
+            $value = substr($value, 1, -1);
+        }
 
         putenv("$key=$value");
         $_ENV[$key] = $value;

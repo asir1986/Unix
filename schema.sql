@@ -7,11 +7,14 @@ CREATE TABLE users (
     email VARCHAR(190) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     role ENUM('admin','audio_partner','audio_partner_sales','advertiser','advertiser_sales','video_partner') NOT NULL,
+    relationship_manager_id BIGINT UNSIGNED DEFAULT NULL,
     paid_ads_cycle_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
     status ENUM('active','suspended','pending') NOT NULL DEFAULT 'active',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT chk_user_ad_cycle CHECK (paid_ads_cycle_count <= 2),
-    INDEX idx_users_role_status (role, status)
+    CONSTRAINT fk_user_relationship_manager FOREIGN KEY (relationship_manager_id) REFERENCES users(id) ON DELETE SET NULL,
+    INDEX idx_users_role_status (role, status),
+    INDEX idx_users_relationship_manager (relationship_manager_id)
 ) ENGINE=InnoDB;
 
 CREATE TABLE platform_settings (
@@ -32,17 +35,42 @@ CREATE TABLE wallets (
 
 CREATE TABLE tracks (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    partner_id BIGINT UNSIGNED NOT NULL,
+    partner_id BIGINT UNSIGNED DEFAULT NULL,
     title VARCHAR(180) NOT NULL,
     artist VARCHAR(180) NOT NULL,
+    genre VARCHAR(100) DEFAULT NULL,
+    album VARCHAR(180) DEFAULT NULL,
     file_path VARCHAR(500) NOT NULL,
     cover_image VARCHAR(500) DEFAULT NULL,
     duration INT UNSIGNED NOT NULL DEFAULT 0,
     plays_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    status ENUM('active','inactive','pending') NOT NULL DEFAULT 'pending',
+    status ENUM('active','inactive','pending','rejected') NOT NULL DEFAULT 'pending',
+    source ENUM('admin','partner') NOT NULL DEFAULT 'partner',
+    submitted_by BIGINT UNSIGNED DEFAULT NULL,
+    rights_confirmed TINYINT(1) NOT NULL DEFAULT 0,
+    review_note VARCHAR(1000) DEFAULT NULL,
+    reviewed_by BIGINT UNSIGNED DEFAULT NULL,
+    reviewed_at DATETIME DEFAULT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_track_partner FOREIGN KEY (partner_id) REFERENCES users(id) ON DELETE CASCADE,
-    INDEX idx_tracks_partner_status (partner_id, status)
+    CONSTRAINT fk_track_submitter FOREIGN KEY (submitted_by) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_track_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
+    INDEX idx_tracks_partner_status (partner_id, status),
+    INDEX idx_tracks_status_source (status, source, created_at)
+) ENGINE=InnoDB;
+
+CREATE TABLE routes (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    route_name VARCHAR(180) NOT NULL UNIQUE,
+    waypoints_json JSON NOT NULL,
+    corridor_meters SMALLINT UNSIGNED NOT NULL DEFAULT 150,
+    status ENUM('active','inactive') NOT NULL DEFAULT 'active',
+    created_by BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_route_creator FOREIGN KEY (created_by) REFERENCES users(id),
+    CONSTRAINT chk_route_corridor CHECK (corridor_meters BETWEEN 25 AND 1000),
+    INDEX idx_routes_status_name (status, route_name)
 ) ENGINE=InnoDB;
 
 CREATE TABLE ads (
@@ -60,10 +88,30 @@ CREATE TABLE ads (
     INDEX idx_ads_type_status (ad_type, status)
 ) ENGINE=InnoDB;
 
+CREATE TABLE ad_route_targets (
+    ad_id BIGINT UNSIGNED NOT NULL,
+    route_id BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (ad_id, route_id),
+    CONSTRAINT fk_ad_route_ad FOREIGN KEY (ad_id) REFERENCES ads(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ad_route_route FOREIGN KEY (route_id) REFERENCES routes(id) ON DELETE CASCADE,
+    INDEX idx_ad_route_route (route_id, ad_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE partner_routes (
+    partner_id BIGINT UNSIGNED PRIMARY KEY,
+    route_id BIGINT UNSIGNED NOT NULL,
+    selected_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_partner_route_partner FOREIGN KEY (partner_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_partner_route_route FOREIGN KEY (route_id) REFERENCES routes(id) ON DELETE CASCADE,
+    INDEX idx_partner_routes_route (route_id)
+) ENGINE=InnoDB;
+
 CREATE TABLE playback_logs (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     track_id BIGINT UNSIGNED DEFAULT NULL,
     ad_id BIGINT UNSIGNED DEFAULT NULL,
+    route_id BIGINT UNSIGNED DEFAULT NULL,
     ad_type ENUM('campaign','default_uniks') DEFAULT NULL,
     partner_id BIGINT UNSIGNED NOT NULL,
     listener_id BIGINT UNSIGNED NOT NULL,
@@ -72,6 +120,7 @@ CREATE TABLE playback_logs (
     played_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_log_track FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE SET NULL,
     CONSTRAINT fk_log_ad FOREIGN KEY (ad_id) REFERENCES ads(id) ON DELETE SET NULL,
+    CONSTRAINT fk_log_route FOREIGN KEY (route_id) REFERENCES routes(id) ON DELETE SET NULL,
     CONSTRAINT fk_log_partner FOREIGN KEY (partner_id) REFERENCES users(id) ON DELETE CASCADE,
     CONSTRAINT fk_log_listener FOREIGN KEY (listener_id) REFERENCES users(id) ON DELETE CASCADE,
     INDEX idx_logs_partner_date (partner_id, played_at),
@@ -85,6 +134,7 @@ CREATE TABLE ad_playback_sessions (
     partner_id BIGINT UNSIGNED NOT NULL,
     listener_id BIGINT UNSIGNED NOT NULL,
     track_id BIGINT UNSIGNED DEFAULT NULL,
+    route_id BIGINT UNSIGNED DEFAULT NULL,
     expires_at DATETIME NOT NULL,
     completed_at DATETIME DEFAULT NULL,
     cancelled_at DATETIME DEFAULT NULL,
@@ -93,6 +143,7 @@ CREATE TABLE ad_playback_sessions (
     CONSTRAINT fk_ad_session_partner FOREIGN KEY (partner_id) REFERENCES users(id) ON DELETE CASCADE,
     CONSTRAINT fk_ad_session_listener FOREIGN KEY (listener_id) REFERENCES users(id) ON DELETE CASCADE,
     CONSTRAINT fk_ad_session_track FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE SET NULL,
+    CONSTRAINT fk_ad_session_route FOREIGN KEY (route_id) REFERENCES routes(id) ON DELETE SET NULL,
     INDEX idx_ad_session_expiry (expires_at, completed_at)
 ) ENGINE=InnoDB;
 
@@ -170,3 +221,31 @@ FROM wallets WHERE user_id = 2;
 INSERT INTO tickets (user_id, subject, category, priority, message, status) VALUES
 (2, 'Audio volume dip after track transition', 'Playback', 'normal', 'Volume dips briefly when a new track begins on my speaker.', 'in_progress'),
 (2, 'Speaker reconnection timeout', 'Bluetooth', 'low', 'The patio speaker sometimes takes a few seconds to reconnect.', 'resolved');
+
+-- One-time partner audio-output registration with staff reset history.
+CREATE TABLE IF NOT EXISTS partner_devices (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    partner_id BIGINT UNSIGNED NOT NULL UNIQUE,
+    audio_output_device_id VARCHAR(255) NOT NULL UNIQUE,
+    device_name VARCHAR(180) DEFAULT NULL,
+    assigned_by BIGINT UNSIGNED NOT NULL,
+    assigned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_partner_device_partner FOREIGN KEY (partner_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_partner_device_assigned_by FOREIGN KEY (assigned_by) REFERENCES users(id),
+    INDEX idx_partner_devices_output_id (audio_output_device_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS partner_device_history (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    partner_id BIGINT UNSIGNED NOT NULL,
+    previous_audio_output_device_id VARCHAR(255) DEFAULT NULL,
+    new_audio_output_device_id VARCHAR(255) DEFAULT NULL,
+    device_name VARCHAR(180) DEFAULT NULL,
+    changed_by BIGINT UNSIGNED NOT NULL,
+    action ENUM('assigned','replaced','reset') NOT NULL DEFAULT 'assigned',
+    changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_device_history_partner FOREIGN KEY (partner_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_device_history_actor FOREIGN KEY (changed_by) REFERENCES users(id),
+    INDEX idx_device_history_partner_date (partner_id, changed_at)
+) ENGINE=InnoDB;

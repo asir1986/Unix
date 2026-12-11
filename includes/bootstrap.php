@@ -67,6 +67,14 @@ function app_url(string $path): string
     return APP_BASE . '/' . ltrim($path, '/');
 }
 
+function asset_url(string $path): string
+{
+    $relativePath = ltrim($path, '/');
+    $filePath = __DIR__ . '/../' . $relativePath;
+    $url = app_url($relativePath);
+    return is_file($filePath) ? $url . '?v=' . substr(hash_file('sha256', $filePath), 0, 12) : $url;
+}
+
 function flash(string $type, string $message): void
 {
     $_SESSION['flash'] = ['type' => $type, 'message' => $message];

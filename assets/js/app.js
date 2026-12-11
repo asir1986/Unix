@@ -1,77 +1,163 @@
 document.addEventListener('DOMContentLoaded', () => {
-    const meta = document.querySelector('meta[name="csrf-token"]');
-    const csrf = meta ? meta.content : '';
-    const name = document.getElementById('device-name');
-    const detail = document.getElementById('device-detail');
+    const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+    window.ECHO_CSRF = csrfMeta ? csrfMeta.content : '';
+    window.ECHO_GATE = window.ECHO_GATE || { deviceReady: false, routeReady: false };
+
+    const audio = document.getElementById('audio-element');
+    const connect = document.getElementById('speaker-connect');
+    const useDefault = document.getElementById('speaker-default');
+    const deviceName = document.getElementById('device-name');
+    const deviceDetail = document.getElementById('device-detail');
     const speakerName = document.getElementById('speaker-name');
     const speakerLocation = document.getElementById('speaker-location');
-    const action = document.getElementById('device-action');
-    const connect = document.getElementById('speaker-connect');
-    const audio = document.getElementById('audio-element');
+    const binding = window.ECHO_DEVICE || { id: null, name: null };
+    const secureContext = window.isSecureContext === true;
     const outputPicker = navigator.mediaDevices && typeof navigator.mediaDevices.selectAudioOutput === 'function';
-    const canRouteAudio = audio && typeof audio.setSinkId === 'function';
+    const canRouteAudio = Boolean(audio && typeof audio.setSinkId === 'function');
+    const canChooseOutput = secureContext && Boolean(outputPicker && canRouteAudio);
 
-    const setDevice = (label, sublabel) => {
-        if (name) name.textContent = label;
-        if (detail) detail.textContent = sublabel;
-        if (speakerName) speakerName.textContent = label;
-        if (speakerLocation) speakerLocation.textContent = sublabel;
+    if (audio && connect) {
+    let outputReady = false;
+    const status = (name, detail) => {
+        if (deviceName) deviceName.textContent = name;
+        if (deviceDetail) deviceDetail.textContent = detail;
+        if (speakerName) speakerName.textContent = name;
+        if (speakerLocation) speakerLocation.textContent = detail;
+    };
+    const setDeviceReady = (ready, detail, name = '') => {
+        window.ECHO_GATE.deviceReady = ready;
+        status(name || (ready ? (binding.name || 'Speaker ready') : (binding.id ? 'Saved speaker not found' : 'Speaker not set up')), detail);
+        document.dispatchEvent(new Event('echo:gate-update'));
+    };
+    const outputSupportMessage = () => {
+        if (!canChooseOutput) return 'Use this device’s speaker or headphones. Music will play through your normal sound settings.';
+        if (binding.id) return 'The registered output is unavailable. Reconnect it, then verify the locked output.';
+        return 'Choose your speaker below, or use this device’s speaker.';
+    };
+    const saveOutputBinding = async (deviceId, deviceName) => {
+        const response = await fetch(`${window.ECHO_BASE || ''}/api/register_audio_output.php`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.ECHO_CSRF },
+            body: JSON.stringify({ device_id: deviceId, device_name: deviceName })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(result.error || 'We could not save your speaker setup. Please try again.');
+        binding.id = deviceId;
+        binding.name = deviceName;
+    };
+    const registerDefaultOutput = async () => {
+        if (canRouteAudio) await audio.setSinkId('default');
+        if (!binding.defaultId) throw new Error('Refresh the page and try setting up your speaker again.');
+        if (binding.id !== binding.defaultId) {
+            await saveOutputBinding(binding.defaultId, 'This device’s speaker');
+        }
+        outputReady = true;
+        setDeviceReady(true, 'Music will play through the speaker or headphones selected on your device.', 'Using this device');
+        refreshOutputButtons();
+    };
+    const refreshOutputButtons = () => {
+        if (connect) connect.textContent = canChooseOutput
+            ? (binding.id && !binding.id.startsWith('default:') ? 'Check my saved speaker' : 'Choose a speaker')
+            : 'Use this device’s speaker';
+        if (useDefault) useDefault.hidden = !canChooseOutput || Boolean(binding.id && binding.id.startsWith('default:'));
+    };
+    const refreshDeviceGate = (detail) => {
+        setDeviceReady(outputReady, detail || (outputReady
+            ? 'Selected output is available. The browser cannot confirm that it is Bluetooth.'
+            : outputSupportMessage()));
     };
 
-    if (canRouteAudio && sessionStorage.getItem('echoAudioOutputId')) {
-        audio.setSinkId(sessionStorage.getItem('echoAudioOutputId')).then(() => {
-            setDevice(sessionStorage.getItem('echoAudioOutputLabel') || 'Selected audio output', 'Browser audio routing active');
-        }).catch((error) => console.error('Saved audio output could not be restored:', error));
-    }
-
-    if (!outputPicker && !('bluetooth' in navigator)) {
-        setDevice('Browser audio output', 'Bluetooth discovery is not supported');
-        if (action) action.disabled = true;
-        if (connect) {
-            connect.disabled = true;
-            connect.textContent = 'Audio device selection unavailable';
-        }
+    refreshOutputButtons();
+    if (binding.id && binding.id.startsWith('default:')) {
+        outputReady = true;
+        setDeviceReady(true, 'Music will play through the speaker or headphones selected on your device.', 'Using this device');
+    } else if (audio && binding.id && canRouteAudio) {
+        audio.setSinkId(binding.id).then(() => {
+            outputReady = true;
+            setDeviceReady(true, 'Your saved speaker is ready.', binding.name);
+        }).catch(() => {
+            outputReady = false;
+            setDeviceReady(false, 'We could not find your saved speaker. Try choosing it again or use this device’s speaker.');
+        });
     } else {
-        setDevice('No speaker selected', outputPicker ? 'Choose an available audio output' : 'Audio plays through your current output');
+        refreshDeviceGate();
     }
 
-    const pair = async () => {
-        if (outputPicker) {
-            try {
-                const device = await navigator.mediaDevices.selectAudioOutput();
-                if (canRouteAudio) await audio.setSinkId(device.deviceId);
-                sessionStorage.setItem('echoAudioOutputId', device.deviceId);
-                sessionStorage.setItem('echoAudioOutputLabel', device.label || 'Selected audio output');
-                setDevice(device.label || 'Selected audio output', canRouteAudio ? 'Browser audio routing active' : 'Selected · applies when the player is available');
-                return;
-            } catch (error) {
-                if (error.name === 'NotFoundError' || error.name === 'AbortError') return;
-                console.error('Audio output selection failed:', error);
-            }
+    const chooseOutput = async () => {
+        const output = await navigator.mediaDevices.selectAudioOutput();
+        if (output.deviceId === 'default') {
+            await registerDefaultOutput();
+            return;
         }
-        if (!navigator.bluetooth || typeof navigator.bluetooth.requestDevice !== 'function') return;
+        const isDefaultBinding = Boolean(binding.id && binding.id.startsWith('default:'));
+        if (binding.id && !isDefaultBinding && output.deviceId !== binding.id) {
+            audio.pause();
+            outputReady = false;
+            setDeviceReady(false, 'This account is saved to a different speaker. Use this device’s speaker, or ask your manager to reset it.');
+            return;
+        }
+
+        await audio.setSinkId(output.deviceId);
+        if (!binding.id || isDefaultBinding) {
+            await saveOutputBinding(output.deviceId, output.label || 'Selected speaker');
+        }
+        outputReady = true;
+        setDeviceReady(true, 'Your speaker is ready. You can start playing music.', binding.name);
+        refreshOutputButtons();
+    };
+    const runOutputAction = async (action) => {
+        if (connect) connect.disabled = true;
+        if (useDefault) useDefault.disabled = true;
         try {
-            const device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true });
-            setDevice(device.name || 'Bluetooth device selected', 'Bluetooth device discovered · output routing is managed by your system');
+            await action();
         } catch (error) {
-            if (error.name !== 'NotFoundError') {
-                setDevice('Bluetooth selection unavailable', 'Use your operating system audio settings');
-            }
+            outputReady = false;
+            const message = error.name === 'NotFoundError' || error.name === 'AbortError'
+                ? 'No speaker was chosen. Try again or use this device’s speaker.'
+                : (error.message || 'Speaker setup did not finish. Check your sound settings and try again.');
+            setDeviceReady(false, message);
+            console.error('Audio output setup failed:', error);
+        } finally {
+            if (connect) connect.disabled = false;
+            if (useDefault) useDefault.disabled = false;
+            refreshOutputButtons();
         }
     };
-    if (action) action.addEventListener('click', pair);
-    if (connect) connect.addEventListener('click', pair);
+
+    connect.addEventListener('click', () => runOutputAction(canChooseOutput ? chooseOutput : registerDefaultOutput));
+    if (useDefault) useDefault.addEventListener('click', () => runOutputAction(registerDefaultOutput));
+
+    if (canChooseOutput && navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function' && binding.id && !binding.id.startsWith('default:') && audio) {
+        navigator.mediaDevices.addEventListener('devicechange', async () => {
+            try {
+                const outputs = await navigator.mediaDevices.enumerateDevices();
+                const present = outputs.some((item) => item.kind === 'audiooutput' && item.deviceId === binding.id);
+                if (!present) {
+                    outputReady = false;
+                    audio.pause();
+                    setDeviceReady(false, 'Your saved speaker is not available. Choose it again or use this device’s speaker.');
+                    return;
+                }
+                await audio.setSinkId(binding.id);
+                outputReady = true;
+                setDeviceReady(true, 'Your saved speaker is ready.', binding.name);
+            } catch (error) {
+                outputReady = false;
+                audio.pause();
+                setDeviceReady(false, 'Your saved speaker is not available. Choose it again or use this device’s speaker.');
+                console.warn('Audio output changed:', error.message);
+            }
+        });
+    }
+    }
 
     document.querySelectorAll('form[method="post"]').forEach((form) => {
         const fileInput = form.querySelector('input[type="file"]');
         if (fileInput) {
             fileInput.addEventListener('change', () => {
                 const file = fileInput.files && fileInput.files[0];
-                if (file && file.size > 5 * 1024 * 1024) {
-                    fileInput.setCustomValidity('Choose a file smaller than 5 MB.');
-                } else {
-                    fileInput.setCustomValidity('');
-                }
+                fileInput.setCustomValidity(file && file.size > 30 * 1024 * 1024 ? 'Choose a file up to 30 MB.' : '');
             });
         }
     });
@@ -84,15 +170,10 @@ document.addEventListener('DOMContentLoaded', () => {
         rows.forEach((row) => {
             const matches = (row.dataset.title || '').includes(term);
             const playingOnly = filter && filter.value === 'playing';
-            const isPlaying = row.classList.contains('is-playing');
-            row.hidden = !matches || (playingOnly && !isPlaying);
+            row.hidden = !matches || (playingOnly && !row.classList.contains('is-playing'));
         });
     };
     if (search) search.addEventListener('input', updateRows);
     if (filter) filter.addEventListener('change', updateRows);
     window.echoUpdateTrackFilter = updateRows;
-
-    if (csrf) {
-        window.ECHO_CSRF = csrf;
-    }
 });
